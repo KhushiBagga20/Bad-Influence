@@ -86,6 +86,11 @@ Police bots read exactly this snapshot. Thieves' sound countdowns, decoy counts 
   - Flag props they watch move at least 25 units within 3 seconds, or that wobble after a stun.
   - Hear sounds as a fuzzy direction and distance. At most two investigate each sound, each takes one guess, and they sometimes hold fire.
   - Stun clusters of props now and then, guard the exit when it's open, and otherwise patrol districts.
+- **Personalities** (`backend/src/personas.ts`): each bot gets one for the match: **Nervy**, **Steady**, **Show-off** or **Trickster**. It sets:
+  - *as a thief:* how close an officer gets before it smokes, how often it drops decoys, how much it prefers tasks to hiding, and whether it moves after whistling even with police nearby;
+  - *as police:* its reaction time, how willing it is to guess at props after a sound, how hot it lets the blaster get, how keen it is to stun, and whether it guards the exit.
+- **Moods** run from -1 (rattled) to +1 (cocky) and drift back towards calm. They rise with captures, tasks and escapes, and fall with near misses, stuns, misses, overheating and lost teammates. A mood shifts the same choices: a rattled thief smokes earlier and skips tasks, and a cocky officer guesses more and reacts faster.
+- **Lines:** bots say short things about what just happened, in character, as speech bubbles: at most one line every 1.5 s per room, and each personality has its own pace. A line is attached to the speaker's seat, so the usual filtering applies: police never receive a line from a thief they can't see. Round results label each bot's personality. In simulated matches thieves still win about 30% of rounds.
 - **OpenAI** (`bot-planner.ts`, optional): every ~30 s it picks a focus per bot from a fixed list, with a 4 s timeout, 8 requests per round, two in flight per server and a 60 s back-off. The request carries no positions or names.
 - **Balance**, from simulated bot-only matches: thieves win about 30% of rounds, and rounds average about 170 s.
 

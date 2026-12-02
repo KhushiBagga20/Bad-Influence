@@ -55,6 +55,15 @@ export class GameScene extends Phaser.Scene {
         t.setPosition(Math.round(x), Math.round(y)).setText(text).setColor(color).setFontSize(size).setDepth(depth).setAlpha(1).setVisible(true);
         return t;
     }
+    bubbles = new Map<string, Phaser.GameObjects.Text>();
+    /** A little speech bubble above a character. */
+    bubble(id: string, x: number, y: number, text: string) {
+        let b = this.bubbles.get(id);
+        if (!b) { b = this.add.text(0, 0, '', { fontFamily: '"Pixelify Sans", monospace', fontSize: 13, color: '#1d1708', backgroundColor: '#efe7d4', padding: { x: 6, y: 3 }, wordWrap: { width: 190 }, align: 'center' }).setOrigin(0.5, 1).setDepth(46); this.bubbles.set(id, b); }
+        b.setText(text).setPosition(Math.round(x), Math.round(y)).setVisible(true);
+        this.shownBubbles.add(id);
+    }
+    shownBubbles = new Set<string>();
     smooth(id: string, target: Point, delta: number, ms: number) {
         let p = this.smoothed.get(id);
         if (!p || dist(p, target) > 220) { p = { x: target.x, y: target.y }; this.smoothed.set(id, p); }
@@ -84,6 +93,8 @@ export class GameScene extends Phaser.Scene {
     update(time: number, delta: number) {
         this.used = 0; this.g.clear(); this.top.clear();
         this.labels.forEach(l => l.setVisible(false));
+        this.bubbles.forEach((b, id) => { if (!this.shownBubbles.has(id)) b.setVisible(false); });
+        this.shownBubbles.clear();
         const s = store.state, inGame = !!s?.match && ['briefing', 'prep', 'play', 'roundEnd', 'matchEnd'].includes(s.phase);
         if (inGame) this.drawGame(s!, time, delta); else this.titleScene(time, delta);
         for (let i = this.used; i < this.pool.length; i++) this.pool[i].setVisible(false);
@@ -161,6 +172,8 @@ export class GameScene extends Phaser.Scene {
                 this.g.lineStyle(2, hex(TEAM_COLORS[p.team ?? 'A']), 0.9); this.g.strokeEllipse(pos.x, pos.y + 19, 40, 12);
                 this.label('n' + p.id, pos.x, pos.y + 34, (p.role === 'police' ? '★ ' : '') + p.name, p.color, 8);
             }
+            // Bots' chatter: only on seats this view already shows, so it never gives a hidden thief away.
+            if (p.say && s.tick < p.say.until) this.bubble(p.id, pos.x, pos.y - (p.disguise ? 76 : 70), p.say.text);
             if (p.id === store.myId) { this.top.fillStyle(0xf1c46a); this.top.fillTriangle(pos.x - 5, pos.y - 62, pos.x + 5, pos.y - 62, pos.x, pos.y - 56); }
             if (p.stunnedFor > 0 && !p.disguise) this.label('z' + p.id, pos.x, pos.y - 66, 'STUNNED', '#93b8e8', 8);
             if (p.task) { const t = s.tasks.find(q => q.id === p.task!.id); if (t) { const f = Math.min(1, p.task.progress / TASK.durations[t.type]); this.top.lineStyle(4, 0x000000, 0.6); this.top.strokeCircle(pos.x, pos.y - 20, 22); this.top.lineStyle(4, 0xf1c46a, 1); this.top.beginPath(); this.top.arc(pos.x, pos.y - 20, 22, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * f); this.top.strokePath(); } }

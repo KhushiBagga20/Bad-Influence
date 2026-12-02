@@ -7,6 +7,7 @@ import { CUE, DISGUISE, TASK, VISION, type Player, type Point } from '../../shar
 import { blocked, cellCenter, findPath, los, walkMask, CELL } from '../../shared/layout.js';
 import { MAP_DEFS, mapDef } from '../../shared/maps.js';
 import { env, planBots, type BotFocus } from './bot-planner.js';
+import { FEEL, PERSONAS, lineFor, type Feeling, type PersonaKind } from './personas.js';
 import type { Room } from './game-room.js';
 
 type Memory = {
@@ -19,6 +20,12 @@ type Memory = {
     check: Point & { t: number };
     lastThief: (Point & { t: number }) | null;
     relocating: boolean;
+    /** -1 rattled … +1 cocky. */ mood: number;
+    /** When it last said something. */ spoke: number;
+    /** A coin flipped once a round: with the personality and mood, decides tasks or hiding. */ coin: number;
+    hid: boolean; shotIds: Set<string>; soundIds: Set<string>;
+    /** What the bot noticed last time, to spot changes. */
+    prev: { mates: string[]; tasks: number; myTasks: number; caps: number; misses: number; locked: boolean; stunned: boolean; exit: boolean; escaped: number; out: boolean } | null;
 };
 const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 
@@ -44,7 +51,9 @@ export class BotDirector {
         if (this.thinking > 0) return;
         this.thinking = 0.15;
         s.players.forEach((p, i) => {
-            if (!p.bot || p.spectator || p.captured || p.escaped) return;
+            if (!p.bot || p.spectator) return;
+            if (s.phase === 'play') try { this.observe(p, this.mem(p)); } catch { }
+            if (p.captured || p.escaped) return;
             try { if (p.role === 'thief') this.thief(p, i); else this.police(p, i); }
             catch { this.room.input(p.id, 0, 0); }
         });
@@ -67,7 +76,7 @@ export class BotDirector {
 
     private mem(p: Player) {
         let m = this.memory.get(p.id);
-        if (!m) { m = { route: [], goal: null, repath: 0, spot: null, propId: null, prevCue: p.cueIn, lastDecoy: -99, seen: new Map(), suspicious: new Set(), cleared: new Set(), heard: [], heardIds: new Set(), stunnedNear: null, patrol: this.memory.size, patrolUntil: 0, reactAt: 0, check: { x: p.x, y: p.y, t: this.elapsed }, lastThief: null, relocating: false }; this.memory.set(p.id, m); }
+        if (!m) { m = { route: [], goal: null, repath: 0, spot: null, propId: null, prevCue: p.cueIn, lastDecoy: -99, seen: new Map(), suspicious: new Set(), cleared: new Set(), heard: [], heardIds: new Set(), stunnedNear: null, patrol: this.memory.size, patrolUntil: 0, reactAt: 0, check: { x: p.x, y: p.y, t: this.elapsed }, lastThief: null, relocating: false, mood: 0, spoke: -99, coin: this.room.random(), hid: false, shotIds: new Set(), soundIds: new Set(), prev: null }; this.memory.set(p.id, m); }
         return m;
     }
     private walk() {
@@ -93,6 +102,43 @@ export class BotDirector {
     }
     private act(p: Player, action: string) { try { this.room.act(p.id, action); return true; } catch { return false; } }
 
+    // ---- personality and mood -------------------------------------------------------------------
+    private traits(p: Player) { return PERSONAS[(p.persona as PersonaKind) in PERSONAS ? p.persona as PersonaKind : 'steady']; }
+    /** Adjust mood for something that happened, and maybe say so (personality decides how chatty). */
+    private feel(p: Player, m: Memory, f: Feeling, name = '') {
+        m.mood = Math.max(-1, Math.min(1, m.mood + FEEL[f].mood));
+        if (this.room.random() > FEEL[f].speak || this.elapsed - m.spoke < this.traits(p).chat) return;
+        const line = lineFor(p.persona as PersonaKind in PERSONAS ? p.persona as PersonaKind : 'steady', f, this.room.random, name);
+        if (line && this.room.say(p, line)) m.spoke = this.elapsed;
+    }
+    /** Notice what changed since last time, using only what this bot's side is allowed to know. */
+    private observe(p: Player, m: Memory) {
+        const s = this.room.state, view = p.role === 'police' ? this.room.snapshot(p.id) : s;
+        m.mood -= Math.sign(m.mood) * Math.min(Math.abs(m.mood), 0.005);
+        const mates = view.players.filter(q => q.team === p.team && q.id !== p.id && q.captured).map(q => q.id);
+        const now = { mates, tasks: view.tasks.filter(x => x.done).length, myTasks: p.stats.tasks, caps: p.stats.captures, misses: p.stats.misses, locked: p.lockedFor > 0, stunned: p.stunnedFor > 0, exit: view.exitOpen, escaped: view.players.filter(q => q.role === 'thief' && q.escaped).length, out: p.escaped };
+        const was = m.prev;
+        m.prev = now;
+        if (!was) { this.feel(p, m, 'start'); return; }
+        if (p.role === 'thief') {
+            const lost = mates.find(id => !was.mates.includes(id));
+            if (lost) this.feel(p, m, 'mateCaught', view.players.find(q => q.id === lost)?.name.replace('Bot ', '') ?? '');
+            for (const shot of view.shots) if (!m.shotIds.has(shot.id) && shot.by !== p.id) { m.shotIds.add(shot.id); if (shot.result !== 'capture' && dist(shot.to, p) < 150) this.feel(p, m, 'nearMiss'); }
+            if (now.stunned && !was.stunned) this.feel(p, m, 'stunned');
+            if (now.myTasks > was.myTasks) this.feel(p, m, 'task');
+            else if (now.tasks > was.tasks) m.mood = Math.min(1, m.mood + 0.15);
+            if (now.exit && !was.exit) this.feel(p, m, 'exit');
+            if (now.out && !was.out) this.feel(p, m, 'escape');
+        } else {
+            if (now.caps > was.caps) this.feel(p, m, 'capture');
+            if (now.misses > was.misses) this.feel(p, m, 'miss');
+            if (now.locked && !was.locked) this.feel(p, m, 'overheat');
+            if (now.tasks > was.tasks) this.feel(p, m, 'clue');
+            if (now.escaped > was.escaped) this.feel(p, m, 'escaped');
+            for (const n of view.sounds) if (!m.soundIds.has(n.id)) { m.soundIds.add(n.id); if (dist(n, p) < CUE.range) this.feel(p, m, 'hear'); }
+        }
+    }
+
     // ---- thieves ---------------------------------------------------------------------------------
     private thief(p: Player, index: number) {
         const r = this.room, s = r.state, m = this.mem(p), l = r.layout!, flags = r.flags;
@@ -101,14 +147,15 @@ export class BotDirector {
         const threat = police.filter(q => dist(p, q) < VISION.police + 40 && los(l, flags, p, q)).sort((a, b) => dist(p, a) - dist(p, b))[0];
         const whistled = p.cueIn > m.prevCue + 5; m.prevCue = p.cueIn;
         if (p.stunnedFor > 0) { r.input(p.id, 0, 0); return; }
-        const focus = s.exitOpen ? 'escape' : this.focus.get(p.id) ?? (index % 2 ? 'tasks' : 'hide');
+        const t = this.traits(p);
+        const focus = s.exitOpen ? 'escape' : this.focus.get(p.id) ?? (t.tasky + m.mood * 0.3 > m.coin ? 'tasks' : 'hide');
         const nearby = police.some(q => dist(p, q) < 650);
         if (threat && s.phase === 'play') {
             const d = dist(p, threat);
             // Disguised and watched: freeze. Moving props get shot.
             if (p.disguise && !p.task) { r.input(p.id, 0, 0); return; }
-            if (d < 260 && p.smokes > 0) { this.act(p, 'smoke'); m.spot = null; }
-            else if (p.decoys > 0 && this.elapsed - m.lastDecoy > 12) { this.act(p, 'decoy'); m.lastDecoy = this.elapsed; }
+            if (d < t.smokeAt - m.mood * 80 && p.smokes > 0) { this.act(p, 'smoke'); m.spot = null; }
+            else if (p.decoys > 0 && this.elapsed - m.lastDecoy > t.decoyEvery) { this.act(p, 'decoy'); m.lastDecoy = this.elapsed; }
             // Spotted out of disguise: run for a hiding place away from the officer.
             if (!m.spot || dist(m.spot, threat) < 500) this.pickSpot(p, m, police);
         } else if (nearby && !p.disguise && !p.task && p.cooldown <= 0 && s.phase === 'play') {
@@ -117,7 +164,8 @@ export class BotDirector {
             if (near) { this.act(p, 'disguise:' + near.id); r.input(p.id, 0, 0); return; }
         }
         // Just whistled and nobody's watching: move on before the police arrive, whatever the plan was.
-        if (whistled && !threat && !nearby && !p.task && s.phase === 'play') { this.pickSpot(p, m, police); m.relocating = true; }
+        if (whistled) this.feel(p, m, 'whistle');
+        if (whistled && !threat && (!nearby || t.restless) && !p.task && s.phase === 'play') { this.pickSpot(p, m, police); m.relocating = true; m.hid = false; }
         if (m.relocating && m.spot) { if (dist(p, m.spot) > 24) { this.go(p, m.spot, m); return; } m.relocating = false; }
         if (focus === 'escape' && s.exitOpen) {
             if (p.disguise && !threat) this.act(p, 'undisguise');
@@ -147,6 +195,7 @@ export class BotDirector {
         r.input(p.id, 0, 0);
         const prop = s.props.find(q => q.id === m.propId);
         if (prop && p.disguise !== prop.kind && p.cooldown <= 0) this.act(p, 'disguise:' + prop.id);
+        if (prop && p.disguise === prop.kind && !m.hid) { m.hid = true; this.feel(p, m, 'hide'); }
         if (prop && p.disguise === prop.kind && p.flip !== prop.flip) this.act(p, 'rotate');
     }
     /** A free spot beside a real prop: not too far, away from police and from other hiding thieves. */
@@ -173,13 +222,13 @@ export class BotDirector {
         const r = this.room, s = r.state, m = this.mem(p), l = r.layout!, flags = r.flags;
         if (s.phase !== 'play') { r.input(p.id, 0, 0); return; }
         // The same redacted view a human officer gets.
-        const view = r.snapshot(p.id);
+        const view = r.snapshot(p.id), t = this.traits(p);
         const fire = (target: Point, test = false, moving = false) => {
             // Aim like a person: worse at range and against a moving target.
             const d = dist(p, target), spread = 0.05 + d / 6000 + (moving ? 0.07 : 0);
             const angle = Math.atan2(target.y - p.y, target.x - p.x) + (r.random() + r.random() - 1) * spread;
             r.input(p.id, 0, 0, angle);
-            if (d < (moving ? 320 : 460) && los(l, flags, p, target) && p.cooldown <= 0 && p.lockedFor <= 0 && (!test || p.heat < 0.3)) return this.act(p, 'shoot:' + angle.toFixed(4));
+            if (d < (moving ? 320 : 460) && los(l, flags, p, target) && p.cooldown <= 0 && p.lockedFor <= 0 && (!test || p.heat < t.guessHeat)) return this.act(p, 'shoot:' + angle.toFixed(4));
             this.go(p, target, m, 60);
             return false;
         };
@@ -193,7 +242,7 @@ export class BotDirector {
         }
         if (thief) {
             // A short reaction delay keeps bots beatable.
-            if (!m.reactAt) m.reactAt = this.elapsed + 0.5;
+            if (!m.reactAt) m.reactAt = this.elapsed + Math.max(0.2, t.react - m.mood * 0.1);
             if (this.elapsed >= m.reactAt) fire(thief, false, thief.moving); else this.go(p, thief, m, 80);
             return;
         }
@@ -215,7 +264,7 @@ export class BotDirector {
         }
         m.heard = m.heard.filter(h => this.elapsed - h.t < 30);
         const focus = this.focus.get(p.id) ?? (index % 3 === 0 ? 'sweep' : 'patrol');
-        if (s.exitOpen && (focus === 'guard' || index % 2 === 0)) {
+        if (s.exitOpen && (focus === 'guard' || t.guards || index % 3 === 0)) {
             const e = mapDef(s.match!.mapId).exitZone;
             this.go(p, cellCenter(e[0] - 3, e[1] + Math.floor(e[3] / 2)), m, 60);
             return;
@@ -226,12 +275,12 @@ export class BotDirector {
         if (lead) {
             if (dist(p, lead) > 170) { this.go(p, lead, m, 40); return; }
             const around = view.props.filter(q => dist(q, lead) < 170 && !m.cleared.has(q.id)).sort((a, b) => dist(a, lead) - dist(b, lead));
-            if (around.length >= 3 && p.stuns > 0 && p.stunCooldown <= 0 && (!m.stunnedNear || dist(m.stunnedNear, lead) > 300) && r.random() < 0.5) { this.act(p, 'stun'); m.stunnedNear = { ...lead }; return; }
+            if (around.length >= 3 && p.stuns > 0 && p.stunCooldown <= 0 && (!m.stunnedNear || dist(m.stunnedNear, lead) > 300) && r.random() < t.stun) { this.act(p, 'stun'); m.stunnedNear = { ...lead }; return; }
             // Test-fire at what's nearest the sound while the blaster is cool; a real prop gets crossed off.
             // One guess per sound, then move on.
             // Like a person, often not sure enough to pull the trigger.
-            if (around.length && lead.shots < 1 && lead.t > 0 && r.random() < 0.5) lead.t = -99;
-            if (around.length && lead.shots < 1 && lead.t > 0 && p.heat < 0.3) { const q = around[0]; if (fire(q, true)) { m.cleared.add(q.id); lead.shots++; } return; }
+            if (around.length && lead.shots < 1 && lead.t > 0 && r.random() > Math.min(0.95, Math.max(0.1, t.guess + m.mood * 0.2))) lead.t = -99;
+            if (around.length && lead.shots < 1 && lead.t > 0 && p.heat < t.guessHeat) { const q = around[0]; if (fire(q, true)) { m.cleared.add(q.id); lead.shots++; } return; }
             if (around.length && lead.shots < 1) { r.input(p.id, 0, 0); return; }
             m.heard = m.heard.filter(h => h !== lead);
         }

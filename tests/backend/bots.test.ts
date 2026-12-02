@@ -97,3 +97,34 @@ test('without a key the planner is never called and bots stay local', () => {
         assert.equal(r.state.botMode, 'local');
     } finally { if (old !== undefined) process.env.OPENAI_API_KEY = old; }
 });
+
+test('bots get personalities, talk at a limited rate, and a hidden thief’s line never reaches the police', () => {
+    const { r } = match({ seed: 12 });
+    const bots = r.state.players.filter(p => p.bot);
+    assert.ok(bots.every(p => ['nervy', 'steady', 'showoff', 'trickster'].includes(p.persona!)), 'every bot has a personality');
+    assert.equal(r.state.players.find(p => !p.bot)!.persona, undefined);
+    advance(r, 'play');
+    let lines = 0, lastTick = -999, leaks = 0;
+    const said = new Set<string>();
+    for (let i = 0; i < 30 * 120; i++) {
+        r.update(1 / 30);
+        for (const p of r.state.players) if (p.say && !said.has(p.id + p.say.until)) {
+            said.add(p.id + p.say.until); lines++;
+            assert.ok(r.state.tick - lastTick >= 45 || lastTick < 0 || r.state.tick === lastTick, 'one line every 1.5 s at most across the room');
+            lastTick = r.state.tick;
+        }
+        const cop = r.state.players.find(p => p.role === 'police')!;
+        const view = r.snapshot(cop.id);
+        for (const p of view.players) if (p.role === 'thief' && p.hidden && p.say) leaks++;
+    }
+    assert.ok(lines >= 3, `bots said ${lines} things in two minutes`);
+    assert.equal(leaks, 0, 'police never get a line from a thief they cannot see');
+});
+
+test('a human taking over a bot seat drops its personality', () => {
+    const { r } = match({ seed: 13 });
+    advance(r, 'play');
+    const joined = r.join('Friend');
+    assert.equal(joined.p.persona, undefined);
+    assert.equal(joined.p.say, undefined);
+});

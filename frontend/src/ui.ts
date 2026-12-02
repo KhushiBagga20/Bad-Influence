@@ -16,6 +16,7 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 /** Counts up to the next whole second, so the clock and the countdown banners always agree. */
 const clock = (s: number) => { const t = Math.ceil(s); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 const ROLE_NAME: Record<Role, string> = { thief: 'Thief', police: 'Police' };
+const PERSONA_LABEL: Record<string, string> = { nervy: 'Nervy', steady: 'Steady', showoff: 'Show-off', trickster: 'Trickster' };
 
 // ---- pixel art helpers (mugshots, newspaper photos) ----------------------------------------------
 const atlasImage = new Image();
@@ -345,7 +346,7 @@ function overlay(s: State, p?: Player) {
         const thievesWon = r.winnerRole === 'thief', mineWon = p?.team === r.winner;
         const rows = s.players.filter(q => !q.spectator).sort((a, b) => (a.team === b.team ? 0 : a.team === r.winner ? -1 : 1)).map(q => {
             const rs = q.roundStats?.round === m.round ? q.roundStats : undefined;
-            return `<li style="--team:${TEAM_COLORS[q.team ?? 'A']}"><i></i><b>${escape(q.name)}${q.bot ? ' <em>BOT</em>' : ''}</b><span>${q.role === 'police' ? `${rs?.captures ?? 0} caught` : q.escaped ? 'escaped' : q.captured ? 'caught' : 'survived'}${q.role === 'thief' && rs?.tasks ? ` · ${rs.tasks} task${rs.tasks > 1 ? 's' : ''}` : ''}</span></li>`;
+            return `<li style="--team:${TEAM_COLORS[q.team ?? 'A']}"><i></i><b>${escape(q.name)}${q.bot ? ` <em>BOT${q.persona ? ' · ' + (PERSONA_LABEL[q.persona] ?? '') : ''}</em>` : ''}</b><span>${q.role === 'police' ? `${rs?.captures ?? 0} caught` : q.escaped ? 'escaped' : q.captured ? 'caught' : 'survived'}${q.role === 'thief' && rs?.tasks ? ` · ${rs.tasks} task${rs.tasks > 1 ? 's' : ''}` : ''}</span></li>`;
         }).join('');
         html = `<div class="round-card ${thievesWon ? 'thieves' : 'police'} ${mineWon ? 'won' : 'lost'}"><span class="round-stamp">${thievesWon ? 'Clean getaway' : 'Case closed'}</span><small>ROUND ${m.round} · ${TEAM_NAMES[r.winner].toUpperCase()} WIN AS ${thievesWon ? 'THIEVES' : 'POLICE'}</small><h2>${escape(r.reason[0].toUpperCase() + r.reason.slice(1))}</h2>`
             + (r.highlights.length ? `<p class="highlights">${r.highlights.map(escape).join(' · ')}</p>` : '')
@@ -376,7 +377,7 @@ function matchEnd() {
     const mvp = (key: 'captures' | 'tasks' | 'escapes') => crew.slice().sort((a, b) => b.stats[key] - a.stats[key])[0];
     const winners = crew.filter(q => q.team === w).slice(0, 4);
     const photo = pixelScene(96, 40, [{ frame: 'van', x: 70, y: 36 }, ...winners.flatMap((q, i) => person(14 + i * 13, 37, q.color, i % 2 ? 'police' : 'thief'))]);
-    const rows = crew.sort((a, b) => (a.team === w ? -1 : 1) - (b.team === w ? -1 : 1) || b.stats.captures + b.stats.tasks - a.stats.captures - a.stats.tasks).map(q => `<li><i style="background:${TEAM_COLORS[q.team!]}"></i><b>${escape(q.name)}${q.id === myId() ? ' <em>(you)</em>' : ''}${q.bot ? ' <em>[bot]</em>' : ''}</b><span>${q.stats.captures} caught · ${q.stats.tasks} tasks · ${q.stats.escapes} escapes · ${q.stats.survived}s hidden</span><small>${TEAM_NAMES[q.team!]}</small></li>`).join('');
+    const rows = crew.sort((a, b) => (a.team === w ? -1 : 1) - (b.team === w ? -1 : 1) || b.stats.captures + b.stats.tasks - a.stats.captures - a.stats.tasks).map(q => `<li><i style="background:${TEAM_COLORS[q.team!]}"></i><b>${escape(q.name)}${q.id === myId() ? ' <em>(you)</em>' : ''}${q.bot ? ` <em>[bot${q.persona ? ', ' + (PERSONA_LABEL[q.persona] ?? '').toLowerCase() : ''}]</em>` : ''}</b><span>${q.stats.captures} caught · ${q.stats.tasks} tasks · ${q.stats.escapes} escapes · ${q.stats.survived}s hidden</span><small>${TEAM_NAMES[q.team!]}</small></li>`).join('');
     const top = [mvp('captures'), mvp('tasks'), mvp('escapes')];
     ui.innerHTML = `<main class="screen paper-screen ${won ? 'victory' : 'defeat'}"><article class="paper">`
         + `<header class="masthead"><span>LATE EDITION</span><h1>The Petty Gazette</h1><span>ROOM ${s.code} · 2¢</span></header>`

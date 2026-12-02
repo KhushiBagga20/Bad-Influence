@@ -48,6 +48,10 @@ export type Player = Point & {
     team?: TeamId;
     /** Seat controlled by the server's bot director. */
     bot?: boolean;
+    /** A bot's personality for the match (nervy, steady, showoff, trickster). */
+    persona?: string;
+    /** Something this seat just said, shown until the given tick. */
+    say?: { text: string; until: number };
     /** Seat a human left mid-match; a bot keeps it warm until they return. */
     away?: boolean;
     ready: boolean;

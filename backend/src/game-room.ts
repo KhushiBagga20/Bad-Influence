@@ -13,6 +13,7 @@ import { shoot, stunPulse } from './combat.js';
 import { updateTasks } from './tasks.js';
 import { snapshotFor } from './visibility.js';
 import { BotDirector } from './bot-director.js';
+import { pickPersona } from './personas.js';
 
 export const BOT_NAMES = ['Bot Biscuit', 'Bot Pickle', 'Bot Noodle', 'Bot Waffle', 'Bot Pretzel', 'Bot Crumpet', 'Bot Dumpling', 'Bot Muffin', 'Bot Toffee', 'Bot Bagel'];
 
@@ -47,6 +48,7 @@ export class Room {
         const s = this.state, held = token ? this.tokens.get(token) : undefined, mine = held ? this.player(held) : undefined;
         if (mine) {
             Object.assign(mine, { bot: false, away: false, connected: true, lastSeen: Date.now(), input: { x: 0, y: 0 } });
+            delete mine.persona; delete mine.say;
             if (!this.player(s.host)?.connected || this.player(s.host)?.bot) s.host = mine.id;
             return { p: mine, token: token! };
         }
@@ -57,6 +59,7 @@ export class Room {
             p = s.players.find(q => q.bot && !q.away && !q.captured && !q.escaped && !q.spectator) ?? s.players.find(q => q.bot && !q.away) ?? s.players.find(q => q.bot);
             if (p) {
                 for (const [key, id] of this.tokens) if (id === p.id) this.tokens.delete(key);
+                delete p.persona; delete p.say;
                 Object.assign(p, { bot: false, away: false, connected: true, name: name.trim().slice(0, 16) || 'New recruit', lastSeen: Date.now(), input: { x: 0, y: 0 } });
                 if (color && !s.players.some(q => q !== p && q.color === color) && COLORS.includes(color)) p.color = color;
             }
@@ -81,7 +84,7 @@ export class Room {
         const s = this.state, p = this.player(id);
         if (!p || p.bot) return;
         p.input = { x: 0, y: 0 }; p.lastSeen = Date.now(); p.task = null;
-        if (s.match && s.settings.fillBots) { p.bot = true; p.away = true; }
+        if (s.match && s.settings.fillBots) { p.bot = true; p.away = true; p.persona ??= pickPersona(this.random); }
         else p.connected = false;
         if (s.host === id) s.host = this.humans().find(q => q.id !== id)?.id ?? id;
     }
@@ -90,7 +93,7 @@ export class Room {
         const s = this.state, p = this.player(id);
         if (!p) return;
         for (const [key, seat] of this.tokens) if (seat === id) this.tokens.delete(key);
-        if (s.match && s.settings.fillBots) { Object.assign(p, { bot: true, away: false, name: this.botName(), input: { x: 0, y: 0 }, task: null }); }
+        if (s.match && s.settings.fillBots) { Object.assign(p, { bot: true, away: false, name: this.botName(), input: { x: 0, y: 0 }, task: null, persona: pickPersona(this.random) }); }
         else if (s.match) { p.connected = false; p.input = { x: 0, y: 0 }; }
         else s.players = s.players.filter(q => q.id !== id);
         if (s.host === id) s.host = this.humans()[0]?.id ?? '';
@@ -151,7 +154,7 @@ export class Room {
     private newMatch() {
         const s = this.state;
         s.players = s.players.filter(p => p.connected || p.bot);
-        if (s.settings.fillBots) while (s.players.length < MAX_PLAYERS) { const p = this.newSeat(this.botName()); p.bot = true; p.ready = true; s.players.push(p); }
+        if (s.settings.fillBots) while (s.players.length < MAX_PLAYERS) { const p = this.newSeat(this.botName()); p.bot = true; p.ready = true; p.persona = pickPersona(this.random); s.players.push(p); }
         for (const p of s.players) p.stats = emptyStats();
         assignTeams(s.players, this.random);
         s.match = { round: 1, scores: { A: 0, B: 0 }, mapId: s.settings.map === 'vote' ? MAP_DEFS[0].id : s.settings.map, seed: 0, votes: {}, results: [] };
@@ -304,6 +307,15 @@ export class Room {
         const free = thieves.filter(p => !p.captured && !p.escaped), escaped = thieves.filter(p => p.escaped);
         if (!free.length) return escaped.length ? this.endRound(tt, `${escaped.length} ${escaped.length === 1 ? 'thief' : 'thieves'} escaped`) : this.endRound(pt, 'every thief was caught');
         if (s.phaseTime <= 0) this.endRound(tt, `${free.length} ${free.length === 1 ? 'thief' : 'thieves'} survived until closing`);
+    }
+    private lastLine = -999;
+    /** A bot says something: at most one line every 1.5 s across the room, shown for 3 s above its seat. */
+    say(p: Player, text: string) {
+        const s = this.state;
+        if (s.tick - this.lastLine < 45) return false;
+        this.lastLine = s.tick;
+        p.say = { text, until: s.tick + 90 };
+        return true;
     }
     alias(id: string) { let a = this.aliases.get(id); if (!a) { a = 'o' + randomUUID().replace(/-/g, '').slice(0, 10); this.aliases.set(id, a); } return a; }
     /** The state a given seat is allowed to see, cached per tick per view. */

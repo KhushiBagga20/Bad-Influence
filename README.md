@@ -68,7 +68,7 @@ npm run dev
 
 The Vercel page on its own is enough to play:
 
-- **Play solo:** you against nine bots. The whole simulation runs in your browser tab, with nothing sent anywhere.
+- **Play solo:** you against nine bots, each with a personality (nervy, steady, show-off or trickster), a mood that changes during the round, and something to say about it. The whole simulation runs in your browser tab, with nothing sent anywhere.
 - **Plan a heist / Join a crew, peer to peer:** when no game server is configured, the host's browser tab runs the match and friends connect straight to it (WebRTC). The free PeerJS service only introduces the browsers to each other; game traffic goes directly between players. **Copy invitation** gives a link with the room code filled in.
   - The host must keep their tab open; closing it ends the match for everyone. The game keeps running at full speed if the host switches tabs.
   - Police on other players' devices still get only the filtered view, but the host's own browser holds the full state, so a host who opens the developer tools could peek.
