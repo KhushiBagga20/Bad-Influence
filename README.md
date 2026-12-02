@@ -64,6 +64,19 @@ npm run dev
 
 ---
 
+## Ways to play (no server needed)
+
+The Vercel page on its own is enough to play:
+
+- **Play solo:** you against nine bots. The whole simulation runs in your browser tab, with nothing sent anywhere.
+- **Plan a heist / Join a crew, peer to peer:** when no game server is configured, the host's browser tab runs the match and friends connect straight to it (WebRTC). The free PeerJS service only introduces the browsers to each other; game traffic goes directly between players. **Copy invitation** gives a link with the room code filled in.
+  - The host must keep their tab open; closing it ends the match for everyone. The game keeps running at full speed if the host switches tabs.
+  - Police on other players' devices still get only the filtered view, but the host's own browser holds the full state, so a host who opens the developer tools could peek.
+  - Some strict networks (certain offices and schools) block direct browser connections.
+- **With a game server** (below): if `VITE_SERVER_URL` is set, a `?server=` link is used, or the page is served by `npm start`, every room goes through that server instead. Use a server when you want the strongest anti-cheat or rooms that survive the host leaving.
+
+`npm run host` starts the server for the Vercel page on port 3005 (`CLIENT_ORIGIN` defaults to `https://bad-influence-nine.vercel.app`). Add `?p2p` to a page's address to force peer mode even where a server exists.
+
 ## Hosting (Vercel frontend + Render backend)
 
 The game server is a long-running Socket.IO process. **Vercel can serve the web page but cannot run it**, so you need both:

@@ -2,7 +2,8 @@
  * One room: seats, the match state machine (lobby → vote → briefing → prep → play → round end → … → match end),
  * movement and win checks. Abilities, tasks, combat and per-role snapshots live in their own modules.
  */
-import { randomUUID } from 'node:crypto';
+/** Works in Node and in browsers (the solo and peer-hosted modes run this in the page). */
+const randomUUID = () => globalThis.crypto.randomUUID();
 import { MAX_PLAYERS, COLORS, TIMING, DEFAULT_WINS, SPEED, RADIUS, DECOY, SMOKE, STUN, CUE, BLASTER, TEAM_NAMES, requiredTasks, roleFor, thiefTeam, otherTeam, emptyStats, type State, type Player, type TeamId, type PropState, type Point } from '../../shared/rules.js';
 import { MAP_DEFS, PROP_KINDS, layoutFor, mapDef } from '../../shared/maps.js';
 import { chooseProps, spawnPoints, move, rng, CELL, type Layout, type Flags } from '../../shared/layout.js';

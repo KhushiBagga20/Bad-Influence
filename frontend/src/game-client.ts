@@ -4,13 +4,15 @@ import './styles.css';
 import { GameScene } from './scene.js';
 import { render } from './ui.js';
 import { input } from './input.js';
-import { me, sendInput, store } from './net.js';
+import { me, resume, sendInput, store } from './net.js';
 
 new Phaser.Game({
     type: Phaser.AUTO, parent: 'game', width: window.innerWidth, height: window.innerHeight, backgroundColor: '#07080a', antialias: true,
     scale: { mode: Phaser.Scale.RESIZE, autoCenter: Phaser.Scale.CENTER_BOTH }, scene: GameScene, render: { roundPixels: true }, input: { activePointers: 4 },
 });
 render();
+// After a reload, go back to the same seat (through the server, or the friend's tab that is hosting).
+void resume();
 // Movement intent (and aim, for police) about twenty times a second; the server does the moving.
 setInterval(() => {
     const s = store.state, p = me();

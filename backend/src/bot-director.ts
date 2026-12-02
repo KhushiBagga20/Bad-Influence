@@ -6,7 +6,7 @@
 import { CUE, DISGUISE, TASK, VISION, type Player, type Point } from '../../shared/rules.js';
 import { blocked, cellCenter, findPath, los, walkMask, CELL } from '../../shared/layout.js';
 import { MAP_DEFS, mapDef } from '../../shared/maps.js';
-import { planBots, type BotFocus } from './bot-planner.js';
+import { env, planBots, type BotFocus } from './bot-planner.js';
 import type { Room } from './game-room.js';
 
 type Memory = {
@@ -52,7 +52,7 @@ export class BotDirector {
     /** Ask OpenAI for a focus per bot every ~30s, never blocking play; failures back off and stay local. */
     private plan() {
         const s = this.room.state;
-        if (s.phase !== 'play' || this.pending || this.elapsed < this.nextPlan || this.requests >= 8 || !process.env.OPENAI_API_KEY || process.env.OPENAI_BOTS_ENABLED === 'false') return;
+        if (s.phase !== 'play' || this.pending || this.elapsed < this.nextPlan || this.requests >= 8 || !env('OPENAI_API_KEY') || env('OPENAI_BOTS_ENABLED') === 'false') return;
         const bots = s.players.filter(p => p.bot && !p.spectator && !p.captured && !p.escaped);
         if (!bots.length) return;
         this.pending = true; this.requests++; this.nextPlan = this.elapsed + 30;

@@ -3,7 +3,7 @@ import { COLORS, CUE, DECOY, DISGUISE, SMOKE, STUN, TASK, TEAM_COLORS, TEAM_NAME
 import { MAP_DEFS, layoutFor, mapDef } from '../../shared/maps.js';
 import { CELL, districtAt, FLOOR, type Layout } from '../../shared/layout.js';
 import { PIXEL_ATLAS, PIXEL_FRAMES } from './pixel-atlas.js';
-import { act, join, leave, me, onConnection, onNotice, onState, store } from './net.js';
+import { act, inviteUrl, join, leave, me, onConnection, onNotice, onState, store } from './net.js';
 import { input } from './input.js';
 import { play, setMusic, setVolume, unlock, volume } from './audio.js';
 
@@ -95,6 +95,7 @@ function home() {
     <div class="field"><span>COLOUR</span><div class="swatches" role="radiogroup" aria-label="Character colour">${COLORS.map((c, i) => `<button class="swatch ${c === selectedColor ? 'selected' : ''}" data-color="${c}" style="--swatch:${c}" role="radio" aria-checked="${c === selectedColor}" aria-label="Colour ${i + 1}"></button>`).join('')}</div></div>
   </div>
   <nav class="title-options" aria-label="Main menu">
+    <button id="solo" class="menu-item" data-nav>Play solo</button>
     <button id="create" class="menu-item" data-nav>Plan a heist</button>
     <div class="menu-item join-item"><button id="join" class="menu-text" data-nav>Join a crew</button><input id="code" maxlength="4" placeholder="CODE" aria-label="Room code" autocomplete="off" spellcheck="false"></div>
     <a class="menu-item" href="/how-to-play.html" target="_blank" rel="noopener" data-nav>How to play</a>
@@ -104,14 +105,23 @@ function home() {
 <footer class="title-foot"><span><b>ARROWS</b> choose · <b>ENTER</b> select</span><span class="title-quip">No honour among houseplants.</span></footer>
 </main>${connectionBanner()}`;
     const name = document.querySelector<HTMLInputElement>('#name')!, code = document.querySelector<HTMLInputElement>('#code')!;
-    const go = (create: boolean) => {
+    let busy = false;
+    const go = (kind: 'solo' | 'create' | 'join') => {
+        if (busy) return;
         unlock();
         const alias = name.value.trim() || 'Sneaky Pete';
         remember.set('petty-alias', alias);
-        join(create ? { create: true, name: alias, color: selectedColor } : { code: code.value.trim().toUpperCase(), name: alias, color: selectedColor }).then(() => { screen = ''; render(); }).catch(e => notice(e.message));
+        busy = true;
+        notice(kind === 'solo' ? 'Setting up your solo heist…' : kind === 'create' ? 'Opening a room…' : 'Finding your crew…');
+        const data = kind === 'solo' ? { solo: true, name: alias, color: selectedColor } : kind === 'create' ? { create: true, name: alias, color: selectedColor } : { code: code.value.trim().toUpperCase(), name: alias, color: selectedColor };
+        join(data).then(() => { screen = ''; render(); }).catch(e => notice(e.message)).finally(() => { busy = false; });
     };
-    const joinCrew = () => { if (code.value.trim().length < 4) { code.focus(); notice('Type the four-letter code from your crew.'); return; } go(false); };
-    document.querySelector('#create')!.addEventListener('click', () => go(true));
+    const joinCrew = () => { if (code.value.trim().length < 4) { code.focus(); notice('Type the four-letter code from your crew.'); return; } go('join'); };
+    document.querySelector('#create')!.addEventListener('click', () => go('create'));
+    document.querySelector('#solo')!.addEventListener('click', () => go('solo'));
+    // An invitation link fills in the room code.
+    const invited = new URLSearchParams(location.search).get('join');
+    if (invited && /^[A-Za-z]{4}$/.test(invited)) code.value = invited.toUpperCase();
     document.querySelector('#join')!.addEventListener('click', joinCrew);
     code.addEventListener('keydown', e => { if (e.key === 'Enter') joinCrew(); });
     name.addEventListener('keydown', e => { if (e.key === 'Enter') document.querySelector<HTMLElement>('#create')!.focus(); });
@@ -150,7 +160,8 @@ function lobby() {
     const preview = st.map === 'vote' ? `<div class="plan-wrap"><img class="plan" src="${thumbnail(layoutFor('museum', 1))}" alt=""><span class="plan-stamp">Crew votes</span></div>` : `<div class="plan-wrap"><img class="plan" src="${thumbnail(layoutFor(st.map, 1))}" alt="Floor plan of ${escape(mapDef(st.map).name)}"></div>`;
     ui.innerHTML = `<main class="screen board-screen"><header class="board-head"><span class="board-brand">PETTY THEFT<span>.</span></span><span class="board-case">CASE FILE · ${humans}/${MAX_PLAYERS} PLAYERS${bots ? ` + ${bots} BOTS` : ''}</span></header>`
         + `<section class="board"><svg class="board-string" aria-hidden="true"></svg>`
-        + `<div class="note sticky"><i class="pin"></i><small>MEET AT ROOM</small><strong class="code">${s.code}</strong><small>Send this code to your crew.</small><button id="copy" class="text-button">Copy invitation</button></div>`
+        + (store.mode === 'solo' ? `<div class="note sticky"><i class="pin"></i><small>SOLO HEIST</small><strong class="code">YOU</strong><small>Just you and the bots, running in this tab.</small></div>`
+            : `<div class="note sticky"><i class="pin"></i><small>MEET AT ROOM</small><strong class="code">${s.code}</strong><small>${store.mode === 'host' && host ? 'You’re hosting from this tab: keep it open.' : 'Send this code to your crew.'}</small><button id="copy" class="text-button">Copy invitation</button></div>`)
         + `<div class="note blueprint"><i class="pin" data-color="#f1c46a"></i><label>THE JOB</label>${preview}`
         + `<div class="settings"><label>Map<select id="set-map" ${host ? '' : 'disabled'}>${opt('vote', 'Crew votes', st.map)}${MAP_DEFS.map(m => opt(m.id, m.name.replace(' After Hours', ''), st.map)).join('')}</select></label>`
         + `<label>First to<select id="set-wins" ${host ? '' : 'disabled'}>${[1, 2, 3, 4, 5].map(n => opt(String(n), `${n} round${n > 1 ? 's' : ''}`, String(st.wins))).join('')}</select></label>`
@@ -171,7 +182,7 @@ function lobby() {
     document.querySelector<HTMLButtonElement>('#ready')!.onclick = () => { unlock(); act('ready'); };
     document.querySelector<HTMLButtonElement>('#start')?.addEventListener('click', () => act('start'));
     document.querySelector<HTMLButtonElement>('#leave')!.onclick = () => { leave(); screen = ''; render(); };
-    document.querySelector<HTMLButtonElement>('#copy')!.onclick = () => { navigator.clipboard.writeText(`${location.origin} — PETTY THEFT room ${s.code}`).then(() => notice('Invitation copied.'), () => notice(`Share ${location.origin} and code ${s.code}`)); };
+    document.querySelector<HTMLButtonElement>('#copy')?.addEventListener('click', () => { navigator.clipboard.writeText(`${inviteUrl(s.code)} — PETTY THEFT room ${s.code}`).then(() => notice('Invitation copied.'), () => notice(`Share ${inviteUrl(s.code)} and code ${s.code}`)); });
     requestAnimationFrame(drawString);
 }
 const myId = () => store.myId;

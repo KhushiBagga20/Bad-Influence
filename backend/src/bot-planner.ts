@@ -10,10 +10,12 @@ export type BotBrief = { id: string; role: 'thief' | 'police'; disguised: boolea
 export type PlanContext = { secondsLeft: number; tasksDone: number; tasksRequired: number; exitOpen: boolean; thievesFree: number; scoreLead: number };
 const THIEF: ThiefFocus[] = ['hide', 'tasks', 'escape', 'decoy'], POLICE: PoliceFocus[] = ['patrol', 'sweep', 'guard'];
 let active = 0;
+/** Environment variables on the server; nothing in a browser, so bots stay local there. */
+export const env = (k: string): string | undefined => typeof process !== 'undefined' ? process.env?.[k] : undefined;
 
 export async function planBots(bots: BotBrief[], context: PlanContext, request: typeof fetch = fetch): Promise<Map<string, BotFocus>> {
-    const key = process.env.OPENAI_API_KEY, model = process.env.OPENAI_BOT_MODEL || 'gpt-4.1-mini';
-    if (!key || process.env.OPENAI_BOTS_ENABLED === 'false' || active >= 2) throw Error('planner-unavailable');
+    const key = env('OPENAI_API_KEY'), model = env('OPENAI_BOT_MODEL') || 'gpt-4.1-mini';
+    if (!key || env('OPENAI_BOTS_ENABLED') === 'false' || active >= 2) throw Error('planner-unavailable');
     if (!bots.length) return new Map();
     active++;
     try {
