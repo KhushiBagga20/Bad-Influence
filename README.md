@@ -72,7 +72,19 @@ The Vercel page on its own is enough to play:
 - **Plan a heist / Join a crew, peer to peer:** when no game server is configured, the host's browser tab runs the match and friends connect straight to it (WebRTC). The free PeerJS service only introduces the browsers to each other; game traffic goes directly between players. **Copy invitation** gives a link with the room code filled in.
   - The host must keep their tab open; closing it ends the match for everyone. The game keeps running at full speed if the host switches tabs.
   - Police on other players' devices still get only the filtered view, but the host's own browser holds the full state, so a host who opens the developer tools could peek.
-  - Some strict networks (certain offices and schools) block direct browser connections.
+  - Some networks (mobile data, many offices and schools) block direct browser connections. Add a relay (below) so those players can still join; without one, they see a message saying their network blocked the connection.
+
+### Relay for peer-to-peer rooms (TURN)
+
+A TURN relay passes game traffic through when two browsers can't connect directly. It's only used when needed, so most rooms never touch it. You need a relay provider; [Metered](https://www.metered.ca/stun-turn) has a free monthly allowance.
+
+1. Sign up, create a TURN app and copy its credentials.
+2. In the Vercel project's environment variables, set **either**:
+   - `VITE_TURN_URLS` (comma-separated, e.g. `turn:global.relay.metered.ca:80,turn:global.relay.metered.ca:443?transport=tcp,turns:global.relay.metered.ca:443?transport=tcp`), `VITE_TURN_USERNAME` and `VITE_TURN_CREDENTIAL`, **or**
+   - `VITE_ICE_SERVERS_URL`: the provider's credentials address that returns a JSON list of ICE servers (Metered's `https://YOUR-APP.metered.live/api/v1/turn/credentials?apiKey=...`).
+3. Redeploy: the values are built into the page.
+
+These values are visible to anyone who opens the page, as relay logins always are in browser games, so anyone could use up your allowance. Use the provider's per-app credentials (never an account password) and set a usage limit in its dashboard.
 - **With a game server** (below): if `VITE_SERVER_URL` is set, a `?server=` link is used, or the page is served by `npm start`, every room goes through that server instead. Use a server when you want the strongest anti-cheat or rooms that survive the host leaving.
 
 `npm run host` starts the server for the Vercel page on port 3005 (`CLIENT_ORIGIN` defaults to `https://bad-influence-nine.vercel.app`). Add `?p2p` to a page's address to force peer mode even where a server exists.

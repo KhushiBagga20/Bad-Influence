@@ -136,10 +136,37 @@ async function localHub(code?: string) {
     return { hub, channel };
 }
 
+/**
+ * How browsers find a route to each other. STUN works out each player's public address, which is enough on most
+ * home networks. When a direct route is impossible (mobile data, strict school or office Wi-Fi), a TURN relay
+ * passes the traffic through instead. Relays need an account, so they come from the build environment:
+ * - VITE_TURN_URLS (comma-separated `turn:`/`turns:` URLs) with VITE_TURN_USERNAME and VITE_TURN_CREDENTIAL, or
+ * - VITE_ICE_SERVERS_URL, an address that returns a JSON list of ICE servers (as Metered's credentials API does).
+ * These end up in the page, as relay logins always do for browser games; use a provider's per-app credentials.
+ */
+const STUN: RTCIceServer[] = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+export function staticTurn(e: Record<string, string | undefined> = env): RTCIceServer[] {
+    const urls = (e.VITE_TURN_URLS ?? '').split(',').map(u => u.trim()).filter(u => /^turns?:/.test(u));
+    return urls.length ? [{ urls, username: e.VITE_TURN_USERNAME ?? '', credential: e.VITE_TURN_CREDENTIAL ?? '' }] : [];
+}
+let iceServers: Promise<RTCIceServer[]> | null = null;
+const getIceServers = () => iceServers ??= (async () => {
+    const list = [...STUN, ...staticTurn()];
+    const url = env.VITE_ICE_SERVERS_URL;
+    if (url) try {
+        const r = await fetch(url, { signal: AbortSignal.timeout(4000) });
+        const fetched = await r.json();
+        if (Array.isArray(fetched)) list.push(...fetched.filter((s: any) => s && (typeof s.urls === 'string' || Array.isArray(s.urls))));
+    } catch { iceServers = null; } // try again next time
+    return list;
+})();
+export const hasRelay = () => !!(staticTurn().length || env.VITE_ICE_SERVERS_URL);
+
 async function newPeer(id?: string): Promise<PeerType> {
-    const { Peer } = await import('peerjs');
+    const [{ Peer }, ice] = await Promise.all([import('peerjs'), getIceServers()]);
     return new Promise((resolve, reject) => {
-        const peer = id ? new Peer(id, { debug: 0 }) : new Peer({ debug: 0 });
+        const opts = { debug: 0, config: { iceServers: ice } };
+        const peer = id ? new Peer(id, opts) : new Peer(opts);
         const t = setTimeout(() => { peer.destroy(); reject(Error('Couldn’t reach the matchmaking service. Check your connection and try again.')); }, 10000);
         peer.once('open', () => { clearTimeout(t); resolve(peer); });
         peer.once('error', (e: any) => { clearTimeout(t); peer.destroy(); reject(e?.type === 'unavailable-id' ? Object.assign(Error('code taken'), { taken: true }) : Error('Couldn’t reach the matchmaking service. Check your connection and try again.')); });
@@ -197,9 +224,15 @@ async function guestChannel(code: string): Promise<Channel> {
     const pending = new Map<number, (r: any) => void>();
     let rid = 0, closing = false;
     await new Promise<void>((resolve, reject) => {
-        const t = setTimeout(() => { peer.destroy(); reject(Error('No crew with that code, or the host has left. Check the four letters.')); }, 12000);
+        // The code was found if the host's browser started answering; after that, a failure is the network's.
+        let reached = false;
+        const fail = (why: string) => { clearTimeout(t); peer.destroy(); reject(Error(why)); };
+        const blocked = () => 'Found the crew but couldn’t connect to the host. One of your networks blocks direct connections; try mobile data or another Wi-Fi'
+            + (hasRelay() ? ', or try again.' : ', or ask whoever runs the site to add a relay (see the README).');
+        const t = setTimeout(() => fail(reached ? blocked() : 'No crew with that code, or the host has left. Check the four letters.'), hasRelay() ? 20000 : 15000);
         conn.once('open', () => { clearTimeout(t); resolve(); });
-        peer.on('error', (e: any) => { if (e?.type === 'peer-unavailable') { clearTimeout(t); peer.destroy(); reject(Error('No crew with that code, or the host has left. Check the four letters.')); } });
+        conn.on('iceStateChanged', state => { if (state === 'checking') reached = true; else if (state === 'failed') fail(blocked()); });
+        peer.on('error', (e: any) => { if (e?.type === 'peer-unavailable') fail('No crew with that code, or the host has left. Check the four letters.'); });
     });
     store.connected = true; changed();
     conn.on('data', (msg: any) => {
