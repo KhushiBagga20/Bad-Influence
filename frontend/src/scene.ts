@@ -5,10 +5,11 @@
 import Phaser from 'phaser';
 import { CELL, castRay, cellCenter, los, move, visionPolygon, type Layout, type Flags } from '../../shared/layout.js';
 import { layoutFor, mapDef, PROP_KINDS } from '../../shared/maps.js';
-import { BLASTER, CUE, DISGUISE, SPEED, STUN, SMOKE, TASK, TEAM_COLORS, VISION, thiefTeam, type Player, type Point, type PropState, type State } from '../../shared/rules.js';
+import { BLASTER, CUE, DISGUISE, RADIUS, SPEED, STUN, SMOKE, TASK, TEAM_COLORS, VISION, thiefTeam, type Player, type Point, type PropState, type State } from '../../shared/rules.js';
 import { PIXEL_ATLAS, PIXEL_FRAMES } from './pixel-atlas.js';
 import { bakeLayout, PX } from './textures.js';
-import { store, me } from './net.js';
+import { store, me, sendInput, timeline } from './net.js';
+import { Predictor, type Sim } from './netcode.js';
 import { play } from './audio.js';
 import { input } from './input.js';
 
@@ -25,7 +26,7 @@ export class GameScene extends Phaser.Scene {
     fog!: Phaser.GameObjects.RenderTexture;
     pool: Phaser.GameObjects.Image[] = []; used = 0;
     labels = new Map<string, Phaser.GameObjects.Text>();
-    smoothed = new Map<string, Point>(); facing = new Map<string, number>(); last = new Map<string, Point>();
+    facing = new Map<string, number>(); last = new Map<string, Point>();
     seen = new Set<string>(); exitWasOpen = false; gateWasOpen = false;
     cam: Point = { x: 2000, y: 1300 };
     title = { layout: null as Layout | null, props: [] as PropState[] };
@@ -64,12 +65,21 @@ export class GameScene extends Phaser.Scene {
         this.shownBubbles.add(id);
     }
     shownBubbles = new Set<string>();
-    smooth(id: string, target: Point, delta: number, ms: number) {
-        let p = this.smoothed.get(id);
-        if (!p || dist(p, target) > 220) { p = { x: target.x, y: target.y }; this.smoothed.set(id, p); }
-        const k = 1 - Math.exp(-delta / ms);
-        p.x += (target.x - p.x) * k; p.y += (target.y - p.y) * k;
-        return p;
+    predictor = new Predictor(); predicted = ''; reconciledAt = 0;
+    /** Your own position this frame: send the input, move locally, and fold in the host's latest word on it. */
+    private predictMe(s: State, l: Layout, flags: Flags, p: Player, delta: number): Point {
+        const free = (s.phase === 'play' || s.phase === 'prep') && p.stunnedFor <= 0;
+        const speed = (p.role === 'police' ? SPEED.police : p.disguise ? SPEED.disguised : SPEED.thief) * (p.boostFor > 0 ? SPEED.smokeBoost : 1);
+        // Same rules as the host's moveAll.
+        const sim: Sim = (q, x, y, dt) => {
+            const mag = Math.hypot(x, y), n = Math.max(1, mag);
+            if (free && mag >= 0.05) move(l, flags, q, x / n * speed * dt, y / n * speed * dt, RADIUS.player, s.props);
+        };
+        if (this.predicted !== p.id) { this.predicted = p.id; this.predictor.snap(p); this.reconciledAt = store.snapshotAt; }
+        if (this.reconciledAt !== store.snapshotAt) { this.reconciledAt = store.snapshotAt; this.predictor.reconcile(p, p.ack, p.ackT, sim); }
+        const v = input.vector(), seq = sendInput(v.x, v.y, p.role === 'police' ? store.aim : undefined);
+        this.predictor.step(seq, v.x, v.y, Math.min(delta, 100) / 1000, sim);
+        return this.predictor.shown() ?? p;
     }
     heading(id: string, p: Point) {
         const last = this.last.get(id);
@@ -126,19 +136,15 @@ export class GameScene extends Phaser.Scene {
             const mates = s.players.filter(p => !p.captured && !p.escaped && !p.spectator && !p.hidden && (p.team === local?.team || !local?.team));
             focus = mates[store.follow % Math.max(1, mates.length)] ?? local;
         }
-        // Local prediction: move a few ms ahead with the same collision the server uses.
-        const positions = new Map<string, Point>();
+        // You move straight away (predicted, then checked against the host); everyone else is drawn a moment
+        // in the past, blending between updates.
+        const positions = new Map<string, Point>(), now = performance.now();
         for (const p of s.players) {
             if (p.hidden || p.captured || p.escaped || p.spectator) continue;
-            let target: Point = p;
-            if (p.id === store.myId && s.phase !== 'roundEnd') {
-                const age = Math.min(0.1, (performance.now() - store.snapshotAt) / 1000), pr = { x: p.x, y: p.y }, inp = input.vector();
-                const canMove = (s.phase === 'play' || s.phase === 'prep') && p.stunnedFor <= 0;
-                if (canMove) move(l, flags, pr, inp.x * (p.role === 'police' ? SPEED.police : p.disguise ? SPEED.disguised : SPEED.thief) * age, inp.y * (p.role === 'police' ? SPEED.police : p.disguise ? SPEED.disguised : SPEED.thief) * age, 16, s.props);
-                target = pr;
-            }
-            positions.set(p.id, this.smooth(p.id, target, delta, p.id === store.myId ? 30 : 90));
+            if (p.id === store.myId && s.phase !== 'roundEnd') positions.set(p.id, this.predictMe(s, l, flags, p, delta));
+            else positions.set(p.id, timeline.at(p.id, now) ?? p);
         }
+        if (!positions.has(store.myId)) this.predicted = '';
         const fpos = (focus && positions.get(focus.id)) ?? (local?.role === 'police' ? cellCenter(def.staging[0] + 4, def.staging[1] + 3) : cellCenter(def.spawn[0] + 4, def.spawn[1] + 2));
         // Police aim: the mouse (or right stick), otherwise the way you're walking.
         if (local?.role === 'police' && positions.get(local.id)) store.aim = input.aim(this, positions.get(local.id)!, store.aim);
@@ -156,7 +162,7 @@ export class GameScene extends Phaser.Scene {
             if (thiefSide && !t.done) { this.top.lineStyle(2, 0xf1c46a, 0.5 + 0.3 * Math.sin(time / 300)); this.top.strokeCircle(t.x, t.y, 30); }
         }
         // Props. Thieves see real ids and their disguised teammates (marked so they don't shoot... or bump into each other).
-        for (const q of s.props) if (cull(q)) this.prop(q, time);
+        for (const q of s.props) if (cull(q)) { const at = timeline.at(q.id, now) ?? q; this.prop(q, time, at.x, at.y); }
         for (const p of s.players) {
             const pos = positions.get(p.id);
             if (!pos || !cull(pos)) continue;

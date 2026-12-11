@@ -8,8 +8,9 @@
  */
 import type { Socket } from 'socket.io-client';
 import type { DataConnection, Peer as PeerType } from 'peerjs';
-import type { Player, State } from '../../shared/rules.js';
+import type { Player, Point, State } from '../../shared/rules.js';
 import type { Hub } from '../../backend/src/hub.js';
+import { DeltaEncoder, Timeline, decode } from './netcode.js';
 
 export type Mode = 'server' | 'solo' | 'host' | 'guest';
 type Session = { code: string; token: string; name: string; mode: Mode };
@@ -49,12 +50,28 @@ export const onNotice = (f: (s: string) => void) => listeners.notice.add(f);
 export const onConnection = (f: () => void) => listeners.connection.add(f);
 const saveSession = (s: Session | null) => { store.session = s; try { s ? sessionStorage.setItem('petty-session', JSON.stringify(s)) : sessionStorage.removeItem('petty-session'); } catch { } };
 const changed = () => listeners.connection.forEach(f => f());
-/** Props and tasks rarely change, so peer links may omit them; keep the last ones we were sent. */
-function receive(s: State & { same?: string[] }) {
-    if (s.same && store.state) for (const k of s.same) (s as any)[k] = (store.state as any)[k];
-    delete s.same;
-    const before = store.state?.message;
-    store.state = s; store.snapshotAt = performance.now();
+/** Everyone's recent positions, for drawing them smoothly a moment in the past. */
+export const timeline = new Timeline();
+let rtt = 0;
+const sentAt = new Map<number, number>();
+/** How far in the past this screen shows other players (ms): the host checks shots against that moment. */
+export const lagMs = () => Math.round(timeline.delay() + (store.mode === 'guest' || store.mode === 'server' ? rtt / 2 : 0));
+/** Peer hosts send only what changed; rebuild the full state from the last one. */
+function receive(msg: any) {
+    const s: State = decode(store.state, msg);
+    const before = store.state?.message, now = performance.now();
+    store.state = s; store.snapshotAt = now;
+    const at = new Map<string, Point>();
+    for (const p of s.players) if (!p.hidden) at.set(p.id, { x: p.x, y: p.y });
+    for (const q of s.props) at.set(q.id, { x: q.x, y: q.y });
+    timeline.push(now, s.tick, at);
+    // Round trip: the host's ack says which input it has applied, and for how long.
+    const mine = s.players.find(p => p.id === store.myId);
+    if (mine?.ack !== undefined && sentAt.has(mine.ack)) {
+        const sample = now - sentAt.get(mine.ack)! - (mine.ackT ?? 0) * 1000;
+        if (sample >= 0 && sample < 2000) rtt += (sample - rtt) * 0.2;
+        for (const k of sentAt.keys()) if (k < mine.ack) sentAt.delete(k);
+    }
     if (s.message && s.message !== before) listeners.notice.forEach(f => f(s.message));
     listeners.state.forEach(f => f());
 }
@@ -184,27 +201,19 @@ async function hostChannel(): Promise<Channel> {
     if (!peer) throw Error('Couldn’t get a room code. Try again.');
     const { hub, channel } = await localHub(code);
     peer.on('connection', (conn: DataConnection) => {
-        const id = 'peer:' + conn.connectionId;
-        let lastState = 0, sent: Record<string, string> = {};
+        const id = 'peer:' + conn.connectionId, encoder = new DeltaEncoder();
         conn.on('open', () => hub.connect({
             id,
-            // Ten updates a second per friend, leaving out props and tasks when they haven't changed.
+            // Every update the host makes (15 a second), with only what changed since this friend's last one.
             send: (event, data) => {
                 if (!conn.open) return;
-                if (event !== 'state') return void conn.send({ t: event, d: data });
-                const now = performance.now();
-                if (now - lastState < 90) return;
-                lastState = now;
-                const s: any = { ...(data as State) }, same: string[] = [];
-                for (const k of ['props', 'tasks']) { const j = JSON.stringify(s[k]); if (sent[k] === j) { delete s[k]; same.push(k); } else sent[k] = j; }
-                if (same.length) s.same = same;
-                conn.send({ t: 'state', d: s });
+                conn.send({ t: event, d: event === 'state' ? encoder.encode(data as State) : data });
             },
             kick: () => conn.close(),
         }));
         conn.on('data', (msg: any) => {
             if (!msg || typeof msg !== 'object') return;
-            if (msg.t === 'join') { sent = {}; const r = hub.join(id, msg.d); conn.send({ t: 'reply', rid: msg.rid, d: r }); }
+            if (msg.t === 'join') { encoder.reset(); const r = hub.join(id, msg.d); conn.send({ t: 'reply', rid: msg.rid, d: r }); }
             else if (msg.t === 'input') hub.input(id, msg.d);
             else if (msg.t === 'action') hub.action(id, msg.d);
             else if (msg.t === 'leave') hub.leave(id);
@@ -217,6 +226,11 @@ async function hostChannel(): Promise<Channel> {
     return { ...channel, join: data => channel.join({ ...data, create: true }), close: () => { channel.close(); peer!.destroy(); } };
 }
 
+/** For testing on one machine: `?lag=120` delays everything a guest sends and receives by that many ms. */
+const fakeLag = Math.min(1000, Number(new URLSearchParams(location.search).get('lag')) || 0);
+let lagDue = 0;
+// Jittery, but in order, like the real connection.
+const later = (f: () => void) => { if (!fakeLag) return f(); const now = performance.now(); lagDue = Math.max(lagDue, now + fakeLag * (0.85 + Math.random() * 0.3)); setTimeout(f, lagDue - now); };
 /** Connect to a friend's tab that is hosting `code`. */
 async function guestChannel(code: string): Promise<Channel> {
     const peer = await newPeer();
@@ -235,14 +249,14 @@ async function guestChannel(code: string): Promise<Channel> {
         peer.on('error', (e: any) => { if (e?.type === 'peer-unavailable') fail('No crew with that code, or the host has left. Check the four letters.'); });
     });
     store.connected = true; changed();
-    conn.on('data', (msg: any) => {
+    conn.on('data', (msg: any) => later(() => {
         if (msg?.t === 'state') receive(msg.d);
         else if (msg?.t === 'notice') notice(msg.d);
         else if (msg?.t === 'reply') { pending.get(msg.rid)?.(msg.d); pending.delete(msg.rid); }
-    });
+    }));
     conn.on('close', () => { if (!closing) { channel = null; endGame('The host closed the game.'); } peer.destroy(); });
     return {
-        send: (event, data) => conn.open && conn.send({ t: event, d: data }),
+        send: (event, data) => later(() => { if (conn.open) conn.send({ t: event, d: data }); }),
         join: data => new Promise((resolve, reject) => {
             const id = ++rid;
             const t = setTimeout(() => { pending.delete(id); reject(Error('The host didn’t answer. Try again.')); }, 8000);
@@ -257,7 +271,7 @@ async function guestChannel(code: string): Promise<Channel> {
 type JoinData = { create?: boolean; solo?: boolean; code?: string; token?: string; name: string; color?: string; fillBots?: boolean };
 /** Start or join a game: solo in this tab, through a game server if there is one, otherwise peer-to-peer. */
 export async function join(data: JoinData): Promise<Reply> {
-    channel?.close(); channel = null;
+    channel?.close(); channel = null; timeline.reset();
     let mode: Mode;
     if (data.solo) { mode = 'solo'; channel = (await localHub()).channel; store.connected = true; }
     else {
@@ -281,13 +295,21 @@ export async function resume() {
     try { await join({ code: s.code, token: s.token, name: s.name }); } catch { saveSession(null); }
 }
 export const act = (action: string) => channel?.send('action', action);
-let lastInput = '', lastSent = 0;
-/** Movement intent (and aim for police), throttled; repeats are dropped unless it's been a while. */
+let lastMove = '', lastAim = '', lastSent = 0, seq = 0;
+/**
+ * Movement intent (and aim for police). A change of direction goes at once; otherwise it's repeated every 50 ms
+ * while moving (each with a new number, so the host can say exactly which input it has applied) and every
+ * 250 ms when still. Returns the number of the input now in effect.
+ */
 export function sendInput(x: number, y: number, aim?: number) {
-    const key = `${x.toFixed(2)},${y.toFixed(2)},${aim?.toFixed(2)}`, now = performance.now();
-    if (key === lastInput && now - lastSent < 250) return;
-    lastInput = key; lastSent = now;
-    channel?.send('input', { x, y, aim });
+    const move = `${x.toFixed(2)},${y.toFixed(2)}`, aimKey = aim?.toFixed(2) ?? '', now = performance.now();
+    const still = Math.hypot(x, y) < 0.05;
+    if (move === lastMove && now - lastSent < (still && aimKey === lastAim ? 250 : 50)) return seq;
+    lastMove = move; lastAim = aimKey; lastSent = now;
+    seq++; sentAt.set(seq, now);
+    if (sentAt.size > 200) sentAt.delete(sentAt.keys().next().value!);
+    channel?.send('input', { x, y, aim, seq });
+    return seq;
 }
 export function leave() {
     channel?.send('leave');

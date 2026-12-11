@@ -46,7 +46,7 @@ export class Hub {
     }
     input(linkId: string, data: any) {
         const s = this.sessions.get(linkId);
-        if (s && data && typeof data.x === 'number' && typeof data.y === 'number') s.room.input(s.id, data.x, data.y, data.aim);
+        if (s && data && typeof data.x === 'number' && typeof data.y === 'number') s.room.input(s.id, data.x, data.y, data.aim, data.seq);
     }
     action(linkId: string, action: unknown) {
         // Shots have their own cooldown in the rules; this only stops floods.

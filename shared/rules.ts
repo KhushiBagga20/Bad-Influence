@@ -79,6 +79,9 @@ export type Player = Point & {
     /** Thief: seconds until their next sound cue. */
     cueIn: number;
     task: { id: string; progress: number } | null;
+    /** The last movement input the server applied from this seat, and for how long (s), so its client can replay what came after. */
+    ack?: number;
+    ackT?: number;
     /** Server-only. */
     input?: Point;
     lastSeen?: number;

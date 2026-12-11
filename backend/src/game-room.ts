@@ -47,7 +47,7 @@ export class Room {
     join(name: string, token?: string, color?: string) {
         const s = this.state, held = token ? this.tokens.get(token) : undefined, mine = held ? this.player(held) : undefined;
         if (mine) {
-            Object.assign(mine, { bot: false, away: false, connected: true, lastSeen: Date.now(), input: { x: 0, y: 0 } });
+            Object.assign(mine, { bot: false, away: false, connected: true, lastSeen: Date.now(), input: { x: 0, y: 0 }, ack: undefined, ackT: undefined });
             delete mine.persona; delete mine.say;
             if (!this.player(s.host)?.connected || this.player(s.host)?.bot) s.host = mine.id;
             return { p: mine, token: token! };
@@ -60,7 +60,7 @@ export class Room {
             if (p) {
                 for (const [key, id] of this.tokens) if (id === p.id) this.tokens.delete(key);
                 delete p.persona; delete p.say;
-                Object.assign(p, { bot: false, away: false, connected: true, name: name.trim().slice(0, 16) || 'New recruit', lastSeen: Date.now(), input: { x: 0, y: 0 } });
+                Object.assign(p, { bot: false, away: false, connected: true, name: name.trim().slice(0, 16) || 'New recruit', lastSeen: Date.now(), input: { x: 0, y: 0 }, ack: undefined, ackT: undefined });
                 if (color && !s.players.some(q => q !== p && q.color === color) && COLORS.includes(color)) p.color = color;
             }
         }
@@ -93,7 +93,7 @@ export class Room {
         const s = this.state, p = this.player(id);
         if (!p) return;
         for (const [key, seat] of this.tokens) if (seat === id) this.tokens.delete(key);
-        if (s.match && s.settings.fillBots) { Object.assign(p, { bot: true, away: false, name: this.botName(), input: { x: 0, y: 0 }, task: null, persona: pickPersona(this.random) }); }
+        if (s.match && s.settings.fillBots) { Object.assign(p, { bot: true, away: false, name: this.botName(), input: { x: 0, y: 0 }, task: null, persona: pickPersona(this.random), ack: undefined, ackT: undefined }); }
         else if (s.match) { p.connected = false; p.input = { x: 0, y: 0 }; }
         else s.players = s.players.filter(q => q.id !== id);
         if (s.host === id) s.host = this.humans()[0]?.id ?? '';
@@ -101,9 +101,10 @@ export class Room {
     private botName() { const used = new Set(this.state.players.map(p => p.name)); return BOT_NAMES.find(n => !used.has(n)) ?? 'Bot ' + Math.floor(this.random() * 90 + 10); }
 
     // ---- input & actions -----------------------------------------------------------------------
-    input(id: string, x: number, y: number, aim?: unknown) {
+    input(id: string, x: number, y: number, aim?: unknown, seq?: unknown) {
         const p = this.player(id);
         if (!p || !Number.isFinite(x) || !Number.isFinite(y)) return;
+        if (typeof seq === 'number' && Number.isInteger(seq) && seq !== p.ack) { p.ack = seq; p.ackT = 0; }
         const n = Math.max(1, Math.hypot(x, y));
         p.input = { x: x / n, y: y / n };
         if (typeof aim === 'number' && Number.isFinite(aim)) p.aim = Math.atan2(Math.sin(aim), Math.cos(aim));
@@ -128,7 +129,7 @@ export class Room {
         if (s.phase !== 'prep' && s.phase !== 'play') return;
         if (p.spectator || p.captured || p.escaped) return;
         if (p.role === 'police') {
-            if (verb === 'shoot') return shoot(this, p, Number(arg));
+            if (verb === 'shoot') return shoot(this, p, Number(arg), Math.min(0.3, Math.max(0, Number(extra) / 1000 || 0)));
             if (verb === 'stun') return stunPulse(this, p);
             return;
         }
@@ -261,6 +262,7 @@ export class Room {
         if (s.phase === 'play') this.elapsed += dt;
         this.bots.update(dt);
         this.moveAll(dt);
+        this.record(dt);
         updateThieves(this, dt);
         updateTasks(this, dt);
         for (const p of s.players) if (p.role === 'police') {
@@ -273,12 +275,37 @@ export class Room {
         s.clues = s.clues.filter(c => c.age < 6);
         if (s.phase === 'play') this.checkEnd();
     }
+    /**
+     * Where everyone was over the last few tenths of a second. A shot is checked against where the shooter saw
+     * the thieves on their screen (they're drawn slightly in the past, and the shot took a moment to arrive).
+     */
+    private trail: { t: number; at: Map<string, Point> }[] = [];
+    private clock = 0;
+    private record(dt: number) {
+        this.clock += dt;
+        this.trail.push({ t: this.clock, at: new Map(this.state.players.map(p => [p.id, { x: p.x, y: p.y }])) });
+        while (this.trail.length > 2 && this.trail[0].t < this.clock - 0.5) this.trail.shift();
+    }
+    /** A player's position `back` seconds ago (at most about half a second), or where they are now. */
+    pastPosition(p: Player, back: number): Point {
+        if (back <= 0 || !this.trail.length) return p;
+        const t = this.clock - back;
+        let i = this.trail.length - 1;
+        while (i > 0 && this.trail[i - 1].t >= t) i--;
+        const b = this.trail[i], a = this.trail[i - 1], pb = b.at.get(p.id);
+        if (!pb) return p;
+        const pa = a?.at.get(p.id);
+        if (!pa || b.t <= t) return pb;
+        const k = Math.max(0, Math.min(1, (t - a.t) / (b.t - a.t)));
+        return { x: pa.x + (pb.x - pa.x) * k, y: pa.y + (pb.y - pa.y) * k };
+    }
     /** Solid props for collision: real props only; a disguised thief never blocks anyone. */
     collisionProps(): PropState[] { return this.state.props; }
     private moveAll(dt: number) {
         const s = this.state, l = this.layout!, props = this.collisionProps(), exit = mapDef(s.match!.mapId).exitZone;
         for (const p of s.players) {
             p.moving = false;
+            if (p.ackT !== undefined) p.ackT += dt;
             if (p.spectator || p.captured || p.escaped || !p.input) continue;
             if (p.role === 'police' && s.phase !== 'play' && s.phase !== 'prep') continue;
             if (p.stunnedFor > 0) continue;

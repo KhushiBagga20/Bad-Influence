@@ -22,7 +22,8 @@ function smokeDistance(room: Room, o: Point, dx: number, dy: number) {
     return best;
 }
 
-export function shoot(room: Room, p: Player, angle: number) {
+/** `back`: how many seconds in the past the shooter's screen showed the thieves. */
+export function shoot(room: Room, p: Player, angle: number, back = 0) {
     const s = room.state;
     if (s.phase !== 'play') throw Error('Wait for the staging gate to open.');
     if (!Number.isFinite(angle)) return;
@@ -33,17 +34,18 @@ export function shoot(room: Room, p: Player, angle: number) {
     const limit = Math.min(castRay(room.layout!, room.flags, p, angle, BLASTER.range), smokeDistance(room, p, dx, dy));
     let best: { t: number; thief?: Player; prop?: boolean } | null = null;
     const test = (q: Point, r: number) => { const ox = q.x - p.x, oy = q.y - p.y, t = ox * dx + oy * dy; if (t <= 0 || t > limit + r) return null; return Math.abs(ox * dy - oy * dx) <= r ? t : null; };
+    let at: Point | null = null;
     for (const q of s.players) {
         if (q.role !== 'thief' || q.spectator || q.captured || q.escaped) continue;
-        const t = test(q, hitRadius(q.disguise));
-        if (t !== null && (!best || t < best.t)) best = { t, thief: q };
+        const seen = room.pastPosition(q, back), t = test(seen, hitRadius(q.disguise));
+        if (t !== null && (!best || t < best.t)) { best = { t, thief: q }; at = seen; }
     }
     for (const q of s.props) { const t = test(q, hitRadius(q.kind)); if (t !== null && (!best || t < best.t)) best = { t, prop: true }; }
     const end = (t: number) => ({ x: Math.round(p.x + dx * t), y: Math.round(p.y + dy * t) });
     const id = 'x' + (++ids).toString(36);
     if (best?.thief) {
         capture(room, p, best.thief);
-        s.shots.push({ id, from: { x: p.x, y: p.y }, to: { x: best.thief.x, y: best.thief.y }, result: 'capture', age: 0, by: p.id });
+        s.shots.push({ id, from: { x: p.x, y: p.y }, to: { x: Math.round(at!.x), y: Math.round(at!.y) }, result: 'capture', age: 0, by: p.id });
         return;
     }
     // A wrong shot heats the blaster; too many in a row lock it for a moment.

@@ -4,7 +4,7 @@
  */
 import type Phaser from 'phaser';
 import type { Point } from '../../shared/rules.js';
-import { act, me, store } from './net.js';
+import { act, lagMs, me, store } from './net.js';
 import { unlock } from './audio.js';
 
 const MOVE: Record<string, Point> = { KeyW: { x: 0, y: -1 }, ArrowUp: { x: 0, y: -1 }, KeyS: { x: 0, y: 1 }, ArrowDown: { x: 0, y: 1 }, KeyA: { x: -1, y: 0 }, ArrowLeft: { x: -1, y: 0 }, KeyD: { x: 1, y: 0 }, ArrowRight: { x: 1, y: 0 } };
@@ -42,7 +42,7 @@ export const input = {
             case 'task': return p.task ? act('cancel') : this.targets.task ? act('task:' + this.targets.task) : undefined;
             case 'decoy': return act('decoy');
             case 'smoke': return act('smoke');
-            case 'fire': return act('shoot:' + store.aim.toFixed(4));
+            case 'fire': return act('shoot:' + store.aim.toFixed(4) + ':' + lagMs());
             case 'stun': return act('stun');
             case 'spectate': store.follow++; return;
         }
